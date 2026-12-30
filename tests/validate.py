@@ -9,13 +9,15 @@ Validate tinyspice two ways:
      circuits (diode rectifier, switching buck converter).
 
 Run from the repo root after building:   python tests/validate.py
-Writes figures/*.png and tests/validation_results.json.
+Writes figures/*.png and tests/validation_results.json, but only if every
+limit below is met and ngspice was found.
 """
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -137,11 +139,22 @@ for name, vec in (("rectifier", ["v(out)"]), ("buck", ["v(out)", "v(sw)"])):
         results["buck_vout_avg_tiny_V"] = float(ya[last].mean())
         results["buck_vout_avg_ngspice_V"] = float(yb[last].mean())
 
-(ROOT / "tests/validation_results.json").write_text(json.dumps(results, indent=2) + "\n")
 for k, val in results.items():
     if not isinstance(val, dict):
         print(f"  {k:36s} {val:.4g}")
 print("  order of accuracy (log-log slope):", {k: round(v, 2) for k, v in slope.items()})
+
+# about twice the errors measured when these limits were set
+LIMITS = {"rc_step_max_error_V": 1e-4, "rlc_max_error_V": 2e-3,
+          "rectifier_vs_ngspice_nrmse_pct": 0.01, "buck_vs_ngspice_nrmse_pct": 0.02}
+failed = [k for k, limit in LIMITS.items() if k in results and not results[k] <= limit]
+failed += [f"order_{k}" for k, want in (("trap", 2), ("be", 1)) if not abs(slope[k] - want) < 0.15]
+if failed:
+    sys.exit(f"FAILED: {', '.join(failed)} (saved results and figures left unchanged)")
+if len(cmp) < 2:
+    print("saved results and figures left unchanged: they need ngspice")
+    sys.exit(0)
+(ROOT / "tests/validation_results.json").write_text(json.dumps(results, indent=2) + "\n")
 
 # ------------------------------------------------------------------ figures
 fig, ax = plt.subplots(2, 2, figsize=(12, 7.5))
@@ -157,8 +170,6 @@ a.set(title=f"Series RLC: max error {results['rlc_max_error_V']:.1e} V", xlabel=
 a.legend()
 for a, name, unit, title in ((ax[1, 0], "rectifier", "ms", "Diode rectifier vs ngspice"),
                              (ax[1, 1], "buck", "ms", "48 V -> 12 V buck converter vs ngspice")):
-    if name not in cmp:
-        continue
     d = cmp[name]
     a.plot(d["tt"] * 1e3, d["yb"], color=INK2, lw=4, alpha=0.35, label="ngspice 47")
     a.plot(d["tt"] * 1e3, d["ya"], color=C2, lw=1.4, label="tinyspice")

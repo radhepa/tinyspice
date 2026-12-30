@@ -15,6 +15,7 @@
  * With the trapezoidal rule this is exactly the trapezoid area rule from
  * calculus applied to i = C dv/dt and v = L di/dt.
  */
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,10 +89,17 @@ typedef struct {
     double gmin;
 } Point;
 
+/* A stand-alone operating point uses the DC value; a transient (and the
+ * operating point it starts from) uses the waveform. */
+static double source_now(const Circuit *c, const Element *e, const Point *pt)
+{
+    return c->has_tran ? source_value(&e->src, pt->t, c->tstep, c->tstop) : e->src.dc;
+}
+
 /* Build A and b around the guess x. */
 static void load(Circuit *c, Work *w, const double *x, const Point *pt)
 {
-    memset(w->A, 0, sizeof(double) * (size_t)(w->n * w->n));
+    memset(w->A, 0, sizeof(double) * (size_t)w->n * (size_t)w->n);
     memset(w->b, 0, sizeof(double) * (size_t)w->n);
     for (int k = 1; k <= w->nn; k++)            /* gmin keeps every node anchored */
         add_a(w, k - 1, k - 1, pt->gmin);
@@ -128,10 +136,10 @@ static void load(Circuit *c, Work *w, const double *x, const Point *pt)
             stamp_branch_kcl(w, br, a, b);
             add_a(w, br, a - 1, 1.0);
             add_a(w, br, b - 1, -1.0);
-            add_b(w, br, source_value(&e->src, pt->t, c->tstep, c->tstop));
+            add_b(w, br, source_now(c, e, pt));
             break;
         case EL_I: {
-            double val = source_value(&e->src, pt->t, c->tstep, c->tstop);
+            double val = source_now(c, e, pt);
             stamp_i(w, b, a, val);              /* flows from n+ through the source to n- */
             break;
         }
@@ -178,6 +186,8 @@ static int newton(Circuit *c, Work *w, const Point *pt, const Options *o, Stats 
                   char *err, size_t errlen)
 {
     int nonlinear = is_nonlinear(c);
+    for (int i = 0; i < c->nel; i++)            /* diode limiting starts from the guess */
+        c->el[i].vd_iter = volt(w, w->x, c->el[i].n1) - volt(w, w->x, c->el[i].n2);
     for (int it = 1; it <= o->maxiter; it++) {
         load(c, w, w->x, pt);
         int sing = lu_factor(w->A, w->n, w->piv);
@@ -195,9 +205,19 @@ static int newton(Circuit *c, Work *w, const Point *pt, const Options *o, Stats 
 
         int converged = 1;
         for (int k = 0; k < w->n; k++) {
+            if (!isfinite(w->b[k]))
+                return -1;
             double tol = o->reltol * fmax(fabs(w->b[k]), fabs(w->x[k]))
                          + (k < w->nn ? o->vntol : o->abstol);
             if (fabs(w->b[k] - w->x[k]) > tol)
+                converged = 0;
+        }
+        /* steady node voltages are not enough: each diode must also end up at the
+         * (possibly limited) voltage it was linearized at */
+        for (int i = 0; i < c->nel; i++) {
+            const Element *e = &c->el[i];
+            double vd = volt(w, w->b, e->n1) - volt(w, w->b, e->n2);
+            if (e->type == EL_D && fabs(vd - e->vd_iter) > o->reltol * fabs(vd) + o->vntol)
                 converged = 0;
         }
         memcpy(w->x, w->b, sizeof(double) * (size_t)w->n);
@@ -205,19 +225,6 @@ static int newton(Circuit *c, Work *w, const Point *pt, const Options *o, Stats 
             return it;
     }
     return -1;
-}
-
-static Work work_new(const Circuit *c)
-{
-    Work w;
-    w.nn = c->nnodes - 1;
-    w.n = circuit_size(c);
-    w.A = malloc(sizeof(double) * (size_t)(w.n * w.n));
-    w.b = malloc(sizeof(double) * (size_t)w.n);
-    w.x = calloc((size_t)w.n, sizeof(double));
-    w.xprev = calloc((size_t)w.n, sizeof(double));
-    w.piv = malloc(sizeof(int) * (size_t)w.n);
-    return w;
 }
 
 static void work_free(Work *w)
@@ -229,13 +236,34 @@ static void work_free(Work *w)
     free(w->piv);
 }
 
+static int work_new(const Circuit *c, Work *w, char *err, size_t errlen)
+{
+    w->nn = c->nnodes - 1;
+    w->n = circuit_size(c);
+    if (w->n < 1) {
+        snprintf(err, errlen, "the circuit has no nodes besides ground");
+        return -1;
+    }
+    size_t n = (size_t)w->n;
+    /* the solver indexes the matrix with int, so n * n must fit in one */
+    w->A = w->n <= INT_MAX / w->n ? malloc(sizeof(double) * n * n) : NULL;
+    w->b = malloc(sizeof(double) * n);
+    w->x = calloc(n, sizeof(double));
+    w->xprev = calloc(n, sizeof(double));
+    w->piv = malloc(sizeof(int) * n);
+    if (!w->A || !w->b || !w->x || !w->xprev || !w->piv) {
+        snprintf(err, errlen, "not enough memory for %d unknowns (the matrix is dense)", w->n);
+        work_free(w);
+        return -1;
+    }
+    return 0;
+}
+
 /* -------------------------------------------------------- operating point */
 
 static int solve_op(Circuit *c, Work *w, const Options *o, Stats *st, char *err, size_t errlen)
 {
     Point pt = {MODE_OP, 0.0, 0.0, 0, o->gmin};
-    for (int i = 0; i < c->nel; i++)
-        c->el[i].vd_iter = 0.0;
     int rc = newton(c, w, &pt, o, st, err, errlen);
     if (rc == -2)
         return -1;
@@ -256,7 +284,9 @@ static int solve_op(Circuit *c, Work *w, const Options *o, Stats *st, char *err,
 
 int dc_operating_point(Circuit *c, const Options *o, double *x, Stats *st, char *err, size_t errlen)
 {
-    Work w = work_new(c);
+    Work w;
+    if (work_new(c, &w, err, errlen))
+        return -1;
     int rc = solve_op(c, &w, o, st, err, errlen);
     if (rc == 0)
         memcpy(x, w.x, sizeof(double) * (size_t)w.n);
@@ -291,12 +321,6 @@ void write_row(const Circuit *c, double t, const double *x, FILE *out)
 
 /* -------------------------------------------------------------- transient */
 
-static int cmp_double(const void *p, const void *q)
-{
-    double a = *(const double *)p, b = *(const double *)q;
-    return (a > b) - (a < b);
-}
-
 /* After a step is accepted, remember each energy-storing element's state. */
 static void accept_step(Circuit *c, const Work *w, const Point *pt)
 {
@@ -321,7 +345,9 @@ int transient(Circuit *c, const Options *o, FILE *out, Stats *st, char *err, siz
         snprintf(err, errlen, "no valid .tran line");
         return -1;
     }
-    Work w = work_new(c);
+    Work w;
+    if (work_new(c, &w, err, errlen))
+        return -1;
     if (solve_op(c, &w, o, st, err, errlen)) {
         work_free(&w);
         return -1;
@@ -332,33 +358,25 @@ int transient(Circuit *c, const Options *o, FILE *out, Stats *st, char *err, siz
         double v = volt(&w, w.x, e->n1) - volt(&w, w.x, e->n2);
         e->v_prev = v;
         e->i_prev = e->type == EL_L ? w.x[w.nn + e->branch] : 0.0;
-        e->vd_iter = v;
     }
-
-    /* breakpoints: corners of the source waveforms, sorted */
-    int nbp = 0, cap = 1 << 16;
-    double *bp = malloc(sizeof(double) * (size_t)cap);
-    for (int i = 0; i < c->nel; i++)
-        if (c->el[i].type == EL_V || c->el[i].type == EL_I)
-            nbp += source_breakpoints(&c->el[i].src, c->tstep, c->tstop, bp + nbp, cap - nbp);
-    bp[nbp++] = c->tstop;
-    qsort(bp, (size_t)nbp, sizeof(double), cmp_double);
 
     write_header(c, out);
     if (c->tstart <= 0.0)
         write_row(c, 0.0, w.x, out);
 
-    double t = 0.0, hmax = c->tstep, h = hmax;
-    double hmin = c->tstep * 1e-9;
-    int ib = 0, after_corner = 1;           /* first step uses backward Euler */
+    double t = 0.0, hmax = c->tmax > 0.0 ? fmin(c->tstep, c->tmax) : c->tstep, h = hmax;
+    double hmin = hmax * 1e-9;
+    int after_corner = 1;                   /* first step uses backward Euler */
     int rc = 0;
     while (t < c->tstop * (1.0 - 1e-12)) {
-        while (ib < nbp && bp[ib] <= t * (1.0 + 1e-12) + 1e-21)
-            ib++;
-        double step = fmin(h, c->tstop - t);
+        double corner = c->tstop;           /* next corner of any source waveform */
+        for (int i = 0; i < c->nel; i++)
+            if (c->el[i].type == EL_V || c->el[i].type == EL_I)
+                corner = fmin(corner, source_next_corner(&c->el[i].src, t, c->tstep, c->tstop));
+        double step = h;
         int lands_on_corner = 0;
-        if (ib < nbp && t + step >= bp[ib] * (1.0 - 1e-12)) {
-            step = bp[ib] - t;
+        if (t + step >= corner * (1.0 - 1e-12)) {
+            step = corner - t;
             lands_on_corner = 1;
         }
         Point pt = {MODE_TRAN, t + step, step, o->trap && !after_corner, o->gmin};
@@ -390,7 +408,6 @@ int transient(Circuit *c, const Options *o, FILE *out, Stats *st, char *err, siz
         if (h < hmax)
             h = fmin(hmax, 2.0 * h);
     }
-    free(bp);
     work_free(&w);
     return rc;
 }

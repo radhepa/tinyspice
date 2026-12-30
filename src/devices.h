@@ -12,9 +12,9 @@
  * rise/fall times given as 0 (SPICE uses the print step). */
 double source_value(const Source *s, double t, double default_edge, double tstop);
 
-/* Collect waveform corners (PULSE edges, PWL points) up to tstop so the
- * time stepper can land exactly on them. Returns how many were written. */
-int source_breakpoints(const Source *s, double default_edge, double tstop, double *out, int max);
+/* First waveform corner (PULSE edge, PWL point) after time t, so the time
+ * stepper can land exactly on it. Returns HUGE_VAL if there is none. */
+double source_next_corner(const Source *s, double t, double default_edge, double tstop);
 
 /* Diode current and its derivative (conductance) at voltage vd. */
 void diode_eval(const Model *m, double vd, double *id, double *gd);

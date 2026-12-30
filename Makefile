@@ -4,13 +4,16 @@ CFLAGS  := -std=c99 -O2 -Wall -Wextra -pedantic
 LDLIBS  := -lm
 
 ifeq ($(OS),Windows_NT)
+  SHELL := cmd.exe
   EXE := .exe
   RM  := del /Q
   PY  := python
+  TEST_EXE := tests\test_core.exe
 else
   EXE :=
   RM  := rm -f
   PY  := python3
+  TEST_EXE := tests/test_core
 endif
 
 CORE := src/analysis.c src/devices.c src/netlist.c src/solver.c
@@ -31,6 +34,6 @@ validate: tinyspice$(EXE)
 	$(PY) tests/validate.py
 
 clean:
-	-$(RM) tinyspice$(EXE) tests/test_core$(EXE)
+	-$(RM) tinyspice$(EXE) $(TEST_EXE)
 
 .PHONY: all test validate clean

@@ -25,8 +25,8 @@ typedef enum { SRC_DC, SRC_PULSE, SRC_SIN, SRC_PWL } SrcKind;
 /* Waveform of an independent source. */
 typedef struct {
     SrcKind kind;
-    double dc;          /* DC value                                         */
-    double p[7];        /* PULSE: v1 v2 td tr tf pw per | SIN: vo va f td    */
+    double dc;          /* value for a stand-alone operating point          */
+    double p[7];        /* PULSE: v1 v2 td tr tf pw per | SIN: vo va f td theta */
     int npwl;           /* PWL: number of (time, value) pairs                */
     double *pwl_t;
     double *pwl_v;
@@ -65,9 +65,9 @@ typedef struct {
     Model *models;
     int nmodels, cap_models;
     int nbranch;                /* number of branch-current unknowns       */
-    /* .tran tstep tstop [tstart] */
+    /* .tran tstep tstop [tstart [tmax]] */
     int has_tran;
-    double tstep, tstop, tstart;
+    double tstep, tstop, tstart, tmax;
     char title[256];
 } Circuit;
 

@@ -17,7 +17,7 @@ double source_value(const Source *s, double t, double default_edge, double tstop
         double tf = s->p[4] > 0 ? s->p[4] : default_edge;
         double pw = s->p[5] > 0 ? s->p[5] : tstop;
         double per = s->p[6] > 0 ? s->p[6] : tstop + tr + pw + tf;
-        if (t < td)
+        if (t <= td)
             return v1;
         double tt = fmod(t - td, per);
         if (tt < tr)
@@ -32,7 +32,7 @@ double source_value(const Source *s, double t, double default_edge, double tstop
         double vo = s->p[0], va = s->p[1], f = s->p[2], td = s->p[3];
         if (t < td)
             return vo;
-        return vo + va * sin(2.0 * PI * f * (t - td));
+        return vo + va * sin(2.0 * PI * f * (t - td)) * exp(-(t - td) * s->p[4]);
     }
     case SRC_PWL: {
         if (t <= s->pwl_t[0])
@@ -49,26 +49,30 @@ double source_value(const Source *s, double t, double default_edge, double tstop
     return 0.0;
 }
 
-int source_breakpoints(const Source *s, double default_edge, double tstop, double *out, int max)
+double source_next_corner(const Source *s, double t, double default_edge, double tstop)
 {
-    int n = 0;
+    double after = t * (1.0 + 1e-12) + 1e-21;   /* a corner this close to t is already reached */
     if (s->kind == SRC_PULSE) {
         double td = s->p[2];
         double tr = s->p[3] > 0 ? s->p[3] : default_edge;
         double tf = s->p[4] > 0 ? s->p[4] : default_edge;
         double pw = s->p[5] > 0 ? s->p[5] : tstop;
         double per = s->p[6] > 0 ? s->p[6] : tstop + tr + pw + tf;
-        for (double t0 = td; t0 < tstop && n + 4 <= max; t0 += per) {
-            out[n++] = t0;
-            out[n++] = t0 + tr;
-            out[n++] = t0 + tr + pw;
-            out[n++] = t0 + tr + pw + tf;
-        }
-    } else if (s->kind == SRC_PWL) {
-        for (int i = 0; i < s->npwl && n < max; i++)
-            out[n++] = s->pwl_t[i];
+        if (td > after)
+            return td;
+        double corner[4] = {tr, tr + pw, tr + pw + tf, per};
+        double t0 = td + floor((after - td) / per) * per;   /* start of the current period */
+        for (int k = 0; k < 4; k++)
+            if (corner[k] <= per && t0 + corner[k] > after)
+                return t0 + corner[k];
+        return t0 + per + tr;                   /* rounding put t0 one period early */
     }
-    return n;
+    if (s->kind == SRC_PWL) {
+        for (int i = 0; i < s->npwl; i++)
+            if (s->pwl_t[i] > after)
+                return s->pwl_t[i];
+    }
+    return HUGE_VAL;
 }
 
 /* exp() that grows linearly instead of overflowing for very large arguments */

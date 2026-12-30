@@ -1,8 +1,8 @@
 /*
  * tinyspice - a small SPICE-style circuit simulator.
  *
- *   tinyspice circuit.cir            print the DC operating point, run .tran to stdout
- *   tinyspice circuit.cir -o out.csv write the transient results to out.csv
+ *   tinyspice circuit.cir            run .tran (or, without one, the DC operating point) to stdout
+ *   tinyspice circuit.cir -o out.csv write the results to out.csv instead
  *   tinyspice circuit.cir --be       use backward Euler instead of the trapezoidal rule
  */
 #include <stdio.h>
@@ -29,13 +29,13 @@ int main(int argc, char **argv)
             o.trap = 0;
         else if (strcmp(argv[i], "--quiet") == 0)
             quiet = 1;
-        else if (argv[i][0] == '-') {
+        else if (argv[i][0] == '-' || in) {
             usage();
             return 2;
         } else
             in = argv[i];
     }
-    if (!in) {
+    if (!in || (outpath && strcmp(in, outpath) == 0)) {     /* never overwrite the netlist */
         usage();
         return 2;
     }
@@ -52,32 +52,34 @@ int main(int argc, char **argv)
 
     Stats st = {0, 0, 0};
     clock_t t0 = clock();
+    FILE *out = outpath ? fopen(outpath, "w") : stdout;
+    if (!out) {
+        fprintf(stderr, "tinyspice: cannot write %s\n", outpath);
+        return 1;
+    }
     if (!c.has_tran) {
         double *x = calloc((size_t)circuit_size(&c), sizeof(double));
         if (dc_operating_point(&c, &o, x, &st, err, sizeof err)) {
             fprintf(stderr, "tinyspice: %s\n", err);
             return 1;
         }
-        printf("DC operating point\n");
+        fprintf(out, "DC operating point\n");
         for (int k = 1; k < c.nnodes; k++)
-            printf("  v(%s) = %.6g V\n", c.node_names[k], x[k - 1]);
+            fprintf(out, "  v(%s) = %.6g V\n", c.node_names[k], x[k - 1]);
         for (int i = 0; i < c.nel; i++)
             if (c.el[i].branch >= 0 && c.el[i].type != EL_E)
-                printf("  i(%s) = %.6g A\n", c.el[i].name, x[c.nnodes - 1 + c.el[i].branch]);
+                fprintf(out, "  i(%s) = %.6g A\n", c.el[i].name, x[c.nnodes - 1 + c.el[i].branch]);
         free(x);
     } else {
-        FILE *out = outpath ? fopen(outpath, "w") : stdout;
-        if (!out) {
-            fprintf(stderr, "tinyspice: cannot write %s\n", outpath);
-            return 1;
-        }
-        int rc = transient(&c, &o, out, &st, err, sizeof err);
-        if (outpath)
-            fclose(out);
-        if (rc) {
+        if (transient(&c, &o, out, &st, err, sizeof err)) {
             fprintf(stderr, "tinyspice: %s\n", err);
             return 1;
         }
+    }
+    int write_failed = ferror(out);
+    if (fclose(out) || write_failed) {      /* e.g. disk full: the file is incomplete */
+        fprintf(stderr, "tinyspice: error writing %s\n", outpath ? outpath : "to stdout");
+        return 1;
     }
     double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
     if (!quiet)

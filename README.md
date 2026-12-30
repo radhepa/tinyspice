@@ -1,6 +1,6 @@
 # tinyspice
 
-A SPICE-style circuit simulator written from scratch in C (about 1,250 lines, no dependencies).
+A SPICE-style circuit simulator written from scratch in C (about 1,350 lines, no dependencies).
 It reads a standard netlist, builds the circuit equations with **Modified Nodal Analysis**,
 solves nonlinear devices with **Newton-Raphson**, and steps through time with the
 **trapezoidal rule**, the same core ideas as SPICE, LTspice and ngspice.
@@ -16,7 +16,7 @@ solves nonlinear devices with **Newton-Raphson**, and steps through time with th
 | Half-wave diode rectifier | ngspice 47 | 0.004 % RMS difference |
 | 48 V → 12 V buck converter (switch + diode + LC) | ngspice 47 | 0.009 % RMS difference, V_out 11.340 V vs 11.340 V |
 | Order of accuracy | theory: trapezoid = 2, Euler = 1 | measured slopes **1.92** and **0.98** |
-| Unit tests (LU solver, unit suffixes, diode derivative, sources) | | 36 / 36 passing |
+| Unit tests (LU solver, parser, sources, diode, operating point, transient) | | 73 / 73 passing |
 
 ### Why the trapezoidal rule matters
 
@@ -67,7 +67,8 @@ resistive circuit elements at every time point.
 **3. Newton-Raphson for diodes.** The diode current I = Is·(e^(V/nVt) − 1) is replaced
 by its tangent line at the current guess. Solve, re-linearize at the new answer, repeat
 until the answer stops moving. SPICE's junction-voltage limiting keeps Newton from
-jumping into exponential overflow.
+jumping into exponential overflow, and a solution only counts once every diode sits at the
+voltage it was linearized at.
 
 **4. Making it robust.**
 - **Breakpoints:** the time stepper lands exactly on every corner of the PULSE/PWL sources.
@@ -82,7 +83,8 @@ jumping into exponential overflow.
 ```bash
 make                 # builds tinyspice (Windows: mingw32-make)
 make test            # C unit tests
-make validate        # compares against exact solutions and ngspice, redraws figures/
+make validate        # compares against exact solutions and ngspice, fails if accuracy
+                     # got worse, otherwise redraws figures/
 ./tinyspice examples/buck.cir -o buck.csv
 ```
 
@@ -104,8 +106,12 @@ Rload out 0 2.4
 ```
 
 Supported: `R C L V I D S E` elements; `dc`, `pulse`, `sin`, `pwl` sources; `.model` (diode `d`,
-switch `sw`); `.tran`; SPICE unit suffixes (`f p n u m k meg g t`, and yes, `1M` means
-1 milli, as in every SPICE).
+switch `sw`); `.tran tstep tstop [tstart [tmax]]`; SPICE unit suffixes (`f p n u m k meg g t`, and yes, `1M` means
+1 milli, as in every SPICE). Without a `.tran` line, the DC operating point is printed.
+
+Syntax that would change the answer but is not supported (`ic=`, `uic`, `.ic`, `.param`,
+`.subckt`, diode area, ...) stops with an error and a line number. Unknown `.model`
+parameters such as `rs` or `cjo` are ignored with a warning.
 
 ## Layout
 
@@ -128,6 +134,7 @@ examples/       RC, RLC, rectifier, buck converter, DC divider
 - Dense matrix (O(n³)): fine for hundreds of nodes; a sparse LU would be needed for thousands.
 - Fixed maximum step with halving on failure; SPICE also adapts the step from a local
   truncation-error estimate.
+- Diodes are ideal exponentials at 300 K: no series resistance, capacitance or breakdown.
 - Next: a MOSFET model, AC (small-signal) analysis, and the sparse solver.
 
 ## License
